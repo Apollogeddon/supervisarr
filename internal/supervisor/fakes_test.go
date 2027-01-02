@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,11 +37,12 @@ type fakeArr struct {
 	single   map[string][]obj // by episode ID, or by "movie"
 	refuse   map[string]bool  // release GUIDs that fail to grab
 	free     int64
-	off      string   // an indexer that is switched off
-	stale    string   // one that it says is, until it looks again
-	unable   bool     // to look again
-	indexers []obj    // in place of One and Two
-	roots    []string // root folders, or only /tv
+	off      string       // an indexer that is switched off
+	stale    string       // one that it says is, until it looks again
+	unable   bool         // to look again
+	looking  *atomic.Bool // whether it still is, at itself
+	indexers []obj        // in place of One and Two
+	roots    []string     // root folders, or only /tv
 	noTag    bool
 	copies   bool     // hard links are off
 	slow     bool     // season searches never answer
@@ -59,6 +61,7 @@ type fakeArr struct {
 	labels   []obj           // what it was told of files
 	onSend   func(body obj)  // a release to grab
 	onImport func(file obj)  // by hand
+	onCheck  func() bool     // a file that it's asked about, and whether it can open that
 	onClear  func(id string) // of a queue entry, however it's removed
 	broken   map[string]bool // "METHOD path" of the calls that fail
 	against  []obj           // what it has against importing a file
@@ -184,10 +187,13 @@ func (f *fakeArr) serve(t *testing.T) string {
 	})
 	reply("command/{id}", func(*http.Request) any { return obj{"status": map[bool]string{true: "started"}[f.busy]} })
 	reply("command/8", func(*http.Request) any {
+		if f.looking != nil && f.looking.Load() {
+			return obj{"status": "started"}
+		}
 		return obj{"status": map[bool]string{true: "failed", false: "completed"}[f.unable]}
 	})
 	mux.HandleFunc("POST /api/v3/manualimport", func(w http.ResponseWriter, _ *http.Request) {
-		if f.unread {
+		if f.unread || f.onCheck != nil && !f.onCheck() {
 			http.Error(w, "no such file", http.StatusInternalServerError)
 			return
 		}

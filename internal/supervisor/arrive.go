@@ -368,7 +368,13 @@ func (m *mover) checked(ctx context.Context, p *store.Part, a arrival) (bool, er
 	against, err := m.app().Check(ctx, a.take)
 	var status *arr.StatusError
 	if errors.As(err, &status) {
-		m.trouble(p, "your app can't read the new copy")
+		// It may be gone from there because the app has just taken it by itself.
+		if err := m.lookAgain(ctx, p, &a); err != nil {
+			return false, err
+		}
+		if len(a.units) > 0 {
+			m.trouble(p, "your app can't read the new copy")
+		}
 		return false, nil
 	}
 	if err != nil {

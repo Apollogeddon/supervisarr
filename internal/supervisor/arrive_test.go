@@ -507,3 +507,35 @@ func TestDoesntDeleteWhileSomethingIsGrabbed(t *testing.T) {
 		t.Errorf("done %v, error %v, deleted %v", done, err, l.client.deleted)
 	}
 }
+
+// The app may import a file by itself just as supervisarr asks about it, and then no longer finds it there. That isn't
+// trouble with the copy, which a hiccup hours later would end the swap for.
+func TestAFileThatTheAppTookMeanwhileIsNoTrouble(t *testing.T) {
+	t.Parallel()
+	l := newLiving(t, false, true, map[int]string{101: "old", 102: "old"})
+	l.sends("new", 0.5, []int{101, 102}, "new/S01E01.mkv", "new/S01E02.mkv")
+	for _, n := range []int{1, 2} {
+		l.names[fmt.Sprintf("S01E0%d", n)] = obj{"series": obj{"id": 1}, "episodes": []obj{{"id": 100 + n}}, "parsedEpisodeInfo": obj{}}
+	}
+	key := l.swapTo(t, partOf("new", 101, 102))
+	l.goOn(time.Minute)
+	checks := 0
+	l.onCheck = func() bool {
+		if checks++; checks == 1 {
+			l.has(101, "New", "NEW", "/dl/new/S01E01.mkv")
+		}
+		return checks > 2 // and it can't open the second one at first
+	}
+	l.client.more["new"][0]["progress"] = 1
+	l.goOn(troubleFor + time.Hour)
+	if r, ok := l.pending(t, key); !ok || checks != 1 || !r.Parts[0].Trouble.IsZero() {
+		t.Fatalf("asked %d times, %+v", checks, r)
+	}
+	l.arrives("new")
+	l.goOn(time.Hour)
+	for _, id := range []int{101, 102} {
+		if got := l.from(t, id); got != "new" {
+			t.Errorf("%d is from %q; told %q", id, got, l.told(t))
+		}
+	}
+}
