@@ -195,7 +195,7 @@ func (s *Supervisor) fetchMovie(ctx context.Context, m arr.Movie) (err error) {
 	if failed > 0 {
 		s.retrySoon(ctx, key, nil)
 	}
-	s.noteWithout(key, kindFilm, without)
+	s.noteWithout(ctx, key, kindFilm, without)
 	return s.nothing(ctx, kindFilm, m.Title, len(found), failed)
 }
 
@@ -403,7 +403,7 @@ func (s *Supervisor) fetchSeason(ctx context.Context, sh arr.Series, n int, epis
 			if err := s.waitForPack(ctx, sh.Title, e, len(failed) > 0); err != nil {
 				return err
 			}
-			s.noteWithout(key, kindShow, without)
+			s.noteWithout(ctx, key, kindShow, without)
 			continue
 		}
 		if !s.now().Before(deadline) {
@@ -431,7 +431,7 @@ func (s *Supervisor) fetchSeason(ctx context.Context, sh arr.Series, n int, epis
 			if len(failed) > 0 {
 				s.retrySoon(ctx, key, e.Aired)
 			}
-			s.noteWithout(key, kindShow, union(without, off))
+			s.noteWithout(ctx, key, kindShow, union(without, off))
 			if err := s.nothing(ctx, kindShow, episodeName(sh.Title, e), len(releases), len(failed)); err != nil {
 				return err
 			}
@@ -486,7 +486,7 @@ func (s *Supervisor) fetchFew(ctx context.Context, t store.Target, profile int, 
 	s.logSearch(ctx, t, releases, grabbed, len(failed), nil)
 	for _, e := range episodes {
 		if left[e.ID] {
-			s.noteWithout(s.key(ctx, "episode", e.ID), kindShow, without)
+			s.noteWithout(ctx, s.key(ctx, "episode", e.ID), kindShow, without)
 			if err := s.nothing(ctx, kindShow, episodeName(t.Title, e), len(releases), len(failed)); err != nil {
 				return err
 			}
@@ -677,8 +677,8 @@ func (s *Supervisor) due(ctx context.Context, key string, aired *time.Time) (boo
 		return false, err
 	}
 	since := s.now().Sub(last)
-	if p, ok := s.waitsFor(key); ok && since >= retryFailed && s.back(ctx, p.kind, p.without) {
-		s.noteWithout(key, p.kind, nil)
+	if p, ok := s.waitsFor(ctx, key); ok && since >= retryFailed && s.back(ctx, p.kind, p.without) {
+		s.noteWithout(ctx, key, p.kind, nil)
 		return true, nil
 	}
 	return since >= s.wait(aired), nil

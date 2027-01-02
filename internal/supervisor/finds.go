@@ -51,11 +51,11 @@ func (s *Supervisor) findSeasons(ctx context.Context, lib *library, deadline tim
 			// It may have been turned on since the pass read them.
 			var did bool
 			key := s.findKey(ctx, sh.ID, f.Season)
-			if p, ok := s.waitsFor(key); ok {
+			if p, ok := s.waitsFor(ctx, key); ok {
 				if !s.back(ctx, p.kind, p.without) {
 					continue
 				}
-				s.noteWithout(key, p.kind, nil)
+				s.noteWithout(ctx, key, p.kind, nil)
 			}
 			fresh, err := s.sonarr.One(ctx, sh.ID)
 			if err == nil {
@@ -65,7 +65,7 @@ func (s *Supervisor) findSeasons(ctx context.Context, lib *library, deadline tim
 				s.log.Error("could not look for a season, trying again later", "title", sh.Title, "season", f.Season, "err", err)
 				continue
 			}
-			if _, ok := s.waitsFor(key); ok {
+			if _, ok := s.waitsFor(ctx, key); ok {
 				continue // once more when they are back
 			}
 		}
@@ -109,7 +109,7 @@ func (s *Supervisor) findSeason(ctx context.Context, sh arr.Series, n int, queue
 	if off, err := s.lately(ctx, kindShow); err == nil {
 		without = union(without, off)
 	}
-	s.noteWithout(s.findKey(ctx, sh.ID, n), kindShow, without)
+	s.noteWithout(ctx, s.findKey(ctx, sh.ID, n), kindShow, without)
 	return searched, s.sonarr.StartSeasonSearch(ctx, sh.ID, n)
 }
 

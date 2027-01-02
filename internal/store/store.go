@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS decisions (
 	title   TEXT NOT NULL,
 	reason  TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS decisions_at ON decisions (at);` + metricsSchema + swapsSchema + retiredSchema + feedSchema + placesSchema + packsSchema + keepsSchema + asksSchema + replacingSchema + betterSchema + followsSchema + removalsSchema + keepOffsSchema + savingsSchema + knownSchema + leftStreamsSchema + leftTorrentsSchema + watchedSchema + findsSchema + seenSchema + unplayedSchema
+CREATE INDEX IF NOT EXISTS decisions_at ON decisions (at);` + metricsSchema + swapsSchema + retiredSchema + feedSchema + placesSchema + packsSchema + keepsSchema + asksSchema + replacingSchema + betterSchema + followsSchema + removalsSchema + keepOffsSchema + savingsSchema + knownSchema + leftStreamsSchema + leftTorrentsSchema + watchedSchema + findsSchema + seenSchema + unplayedSchema + pausedSchema
 
 // Store is a SQLite database.
 type Store struct{ db *sql.DB }
@@ -201,6 +201,7 @@ func (s *Store) Prune(ctx context.Context, t, metrics time.Time) error {
 		{`DELETE FROM decisions WHERE at < ?`, t},
 		{`DELETE FROM searches WHERE at < ? AND key NOT LIKE 'torrent/%'`, t},
 		{`DELETE FROM searches WHERE at < ?`, metrics}, // whether a torrent may go is needed for as long as a file from it
+		{`DELETE FROM paused WHERE at < ?`, t},
 		{`DELETE FROM progress WHERE seen < ?`, t},
 		{`DELETE FROM swapped WHERE at < ?`, metrics},
 		{`DELETE FROM search_log WHERE at < ?`, metrics},

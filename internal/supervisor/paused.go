@@ -211,23 +211,22 @@ func (s *Supervisor) back(ctx context.Context, kind string, without []string) bo
 	return err == nil && !slices.ContainsFunc(without, func(name string) bool { return slices.Contains(off, name) })
 }
 
-// noteWithout remembers that a search came to nothing without some indexers, so that it's due once they are back.
-// A restart forgets, and the search then waits as long as any other.
-func (s *Supervisor) noteWithout(key, kind string, without []string) {
-	s.pausedLock.Lock()
-	defer s.pausedLock.Unlock()
-	delete(s.partly, key)
-	if len(without) > 0 {
-		s.partly[key] = partly{kind, without}
+// noteWithout remembers that a search came to nothing without some indexers, so that it's due once they are back. It
+// still saves when ctx is done, as the search would otherwise wait as long as any other.
+func (s *Supervisor) noteWithout(ctx context.Context, key, kind string, without []string) {
+	if err := s.store.SetWithout(context.WithoutCancel(ctx), key, kind, without, s.now()); err != nil {
+		s.log.Error("could not save what a search went without", "search", key, "err", err)
 	}
 }
 
 // waitsFor returns the indexers that a search is to be done again for.
-func (s *Supervisor) waitsFor(key string) (p partly, ok bool) {
-	s.pausedLock.Lock()
-	defer s.pausedLock.Unlock()
-	p, ok = s.partly[key]
-	return p, ok
+func (s *Supervisor) waitsFor(ctx context.Context, key string) (p partly, ok bool) {
+	kind, without, err := s.store.Without(ctx, key)
+	if err != nil {
+		s.log.Debug("could not read what a search went without", "search", key, "err", err)
+		return partly{}, false
+	}
+	return partly{kind, without}, len(without) > 0
 }
 
 // warnEvery is a warning about something that is tried again and again. what tells it from others with the same message.

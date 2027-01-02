@@ -445,7 +445,7 @@ func (s *Supervisor) keepLooking(ctx context.Context, p picker, r store.Replacin
 		// What that search went without is no longer known, or it's still under way.
 		without, _ = s.lately(ctx, p.kind)
 	}
-	s.noteWithout(key, r.Kind, without)
+	s.noteWithout(ctx, key, r.Kind, without)
 	r.Looking = true
 	return s.begin(ctx, r)
 }
@@ -497,7 +497,7 @@ func (s *Supervisor) lookForSwap(ctx context.Context, key string, r store.Replac
 		return err
 	}
 	if !ok {
-		s.noteWithout(s.key(ctx, "swap/"+r.Kind, r.ID), r.Kind, without)
+		s.noteWithout(ctx, s.key(ctx, "swap/"+r.Kind, r.ID), r.Kind, without)
 		return s.act(ctx, "wait to swap", r.Kind, r.Title, "no other copy that your rules like", nil)
 	}
 	err = s.startSwap(ctx, p, c, r.Never)
@@ -578,7 +578,7 @@ func (s *Supervisor) swapState(ctx context.Context, kind string, id int) (*SwapS
 		if out.Next, err = s.next(ctx, key, nil); err != nil {
 			return out, err
 		}
-		if p, ok := s.waitsFor(key); ok {
+		if p, ok := s.waitsFor(ctx, key); ok {
 			if still := s.PausedStill(ctx, p.kind, p.without); !still.Back && still.Until.Before(out.Next) {
 				out.Paused = still.Names
 			} else if soon := out.Next.Add(retryFailed - s.wait(nil)); still.Back && soon.Before(out.Next) {

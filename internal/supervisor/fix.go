@@ -848,7 +848,7 @@ func (s *Supervisor) lookForFix(ctx context.Context, key string, r store.Replaci
 		return err
 	}
 	if !ok {
-		s.noteWithout(s.key(ctx, "swap/"+r.Kind, r.ID), r.Kind, without)
+		s.noteWithout(ctx, s.key(ctx, "swap/"+r.Kind, r.ID), r.Kind, without)
 		return s.act(ctx, "wait to swap", r.Kind, r.Title, "no other copy that your rules like", nil)
 	}
 	return s.replaceDownload(ctx, p, c, q, of, r.Never)

@@ -281,7 +281,7 @@ func TestLooksForASwapAgainOnceAnIndexerIsBack(t *testing.T) {
 	if err := l.lookForSwaps(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if p, ok := l.waitsFor(key); !ok || !slices.Equal(p.without, []string{"Two"}) {
+	if p, ok := l.waitsFor(t.Context(), key); !ok || !slices.Equal(p.without, []string{"Two"}) {
 		t.Fatalf("waits for %v", p)
 	}
 	l.off = ""
@@ -295,16 +295,23 @@ func TestLooksForASwapAgainOnceAnIndexerIsBack(t *testing.T) {
 // The search in the dialog is the one that went without, so the first after it is for that indexer too.
 func TestLooksForASwapAsSoonAsTheIndexerOfTheDialogIsBack(t *testing.T) {
 	t.Parallel()
-	for name, open := range map[string]bool{"after the dialog": true, "after a restart": false} {
+	for name, c := range map[string]struct{ open, restart bool }{
+		"after the dialog":              {open: true},
+		"after a restart":               {},
+		"with a restart while it waits": {open: true, restart: true},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			l := newLiving(t, true, true, map[int]string{0: "old"})
 			l.off = "Two"
-			if open {
+			if c.open {
 				offered(t, l.Supervisor, kindFilm, "", 0)
 			}
 			if err := l.KeepLooking(serverWide(t.Context()), kindFilm, 1, Picked{}); err != nil {
 				t.Fatal(err)
+			}
+			if c.restart {
+				l.restarts()
 			}
 			before := len(l.searches)
 			for _, c := range []struct {
