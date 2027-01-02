@@ -16,6 +16,8 @@ const (
 	warnAgain = 10 * time.Minute
 	// confirmEvery is how often an app is to look again at an indexer that it says is paused. That has it ask its own website.
 	confirmEvery = 15 * time.Minute
+	// pageWait is how long a page waits for that, which goes on without it.
+	pageWait = time.Second
 )
 
 // pausedSet is the indexers that an app was going without at some time.
@@ -41,6 +43,11 @@ type confirmed struct {
 
 // readPaused returns the indexers that a search for a kind of title goes without, which the app's answer doesn't say.
 func (s *Supervisor) readPaused(ctx context.Context, kind string) ([]string, error) {
+	return s.readPausedIn(ctx, kind, time.Minute) // longer than an app gets
+}
+
+// readPausedIn is readPaused, which waits so long at most for an app to look again.
+func (s *Supervisor) readPausedIn(ctx context.Context, kind string, wait time.Duration) ([]string, error) {
 	app := s.apps()[kind]
 	if app == nil {
 		return nil, nil
@@ -49,7 +56,7 @@ func (s *Supervisor) readPaused(ctx context.Context, kind string) ([]string, err
 	if err == nil {
 		// Prowlarr knows nothing of these, and the app may go on saying it for hours after it's over.
 		old := slices.DeleteFunc(slices.Clone(off), func(name string) bool { _, ok := until[name]; return ok })
-		looked, failed := s.confirm(ctx, kind, app, old)
+		looked, failed := s.confirm(ctx, kind, app, old, wait)
 		if looked {
 			off, until, answered, err = s.readOff(ctx, app)
 		}
@@ -66,29 +73,43 @@ func (s *Supervisor) readPaused(ctx context.Context, kind string) ([]string, err
 }
 
 // confirm has an app look again at the indexers that it says are paused, now and then. failed means that it couldn't, so
-// that what it says may be out of date.
-func (s *Supervisor) confirm(ctx context.Context, kind string, app *arr.Client, names []string) (looked, failed bool) {
+// that what it says may be out of date. Neither is so when it takes longer than wait, and what was read then counts only
+// until it's done.
+func (s *Supervisor) confirm(ctx context.Context, kind string, app *arr.Client, names []string, wait time.Duration) (looked, failed bool) {
 	if s.dry(ctx) {
 		return false, false
 	}
 	s.pausedLock.Lock()
 	last := s.confirmed[kind]
 	again := len(names) > 0 && (!slices.Equal(last.names, names) || s.now().Sub(last.at) >= confirmEvery)
+	now := confirmed{at: s.now(), names: names}
 	if again || len(names) == 0 {
-		s.confirmed[kind] = confirmed{at: s.now(), names: names}
+		s.confirmed[kind] = now
 	}
 	s.pausedLock.Unlock()
 	if !again {
 		return false, last.failed && len(names) > 0
 	}
-	if err := app.Recheck(serverWide(ctx)); err != nil {
-		s.log.Debug("could not have an app check itself", "err", err)
+	done := make(chan bool, 1)
+	go func() {
+		err := app.Recheck(context.WithoutCancel(serverWide(ctx)))
+		if err != nil {
+			s.log.Debug("could not have an app check itself", "err", err)
+		}
 		s.pausedLock.Lock()
 		defer s.pausedLock.Unlock()
-		s.confirmed[kind] = confirmed{s.now(), names, true}
-		return false, true
+		if now.failed = err != nil; now.failed {
+			s.confirmed[kind] = now
+		}
+		delete(s.paused, kind)
+		done <- err == nil
+	}()
+	select {
+	case ok := <-done:
+		return ok, !ok
+	case <-time.After(wait):
+		return false, false
 	}
-	return true, false
 }
 
 // readOff returns what the app and Prowlarr say is paused, and whether Prowlarr answered.
@@ -143,7 +164,7 @@ type Paused struct {
 // PausedStill returns how it is now with the indexers that a search went without. It searches nothing.
 func (s *Supervisor) PausedStill(ctx context.Context, kind string, without []string) Paused {
 	out := Paused{Without: without}
-	off, err := s.lately(ctx, kind)
+	off, err := s.latelyIn(ctx, kind, pageWait)
 	s.pausedLock.Lock()
 	until := s.paused[kind].until
 	s.pausedLock.Unlock()
@@ -168,13 +189,20 @@ func (s *Supervisor) PausedStill(ctx context.Context, kind string, without []str
 
 // lately is readPaused for what asks often.
 func (s *Supervisor) lately(ctx context.Context, kind string) ([]string, error) {
+	return s.latelyIn(ctx, kind, time.Minute)
+}
+
+func (s *Supervisor) latelyIn(ctx context.Context, kind string, wait time.Duration) ([]string, error) {
 	s.pausedLock.Lock()
 	last, ok := s.paused[kind]
 	s.pausedLock.Unlock()
+	for _, at := range last.until {
+		ok = ok && at.After(s.now()) // or that one is over since
+	}
 	if ok && s.now().Sub(last.at) < pausedFor {
 		return last.names, last.err
 	}
-	return s.readPaused(ctx, kind)
+	return s.readPausedIn(ctx, kind, wait)
 }
 
 // back reports whether every indexer that a search went without is in use again.

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -387,6 +388,47 @@ func TestSaysWhatALookForASwapWaitsFor(t *testing.T) {
 		if err != nil || got == nil || !got.Next.Equal(testNow.Add(c.next)) || !slices.Equal(got.Paused, c.paused) {
 			t.Errorf("%d: %+v, %v", i, got, err)
 		}
+	}
+}
+
+// Its website can take as long as it likes to answer the app.
+func TestAPageDoesNotWaitForAnAppToLookAgain(t *testing.T) {
+	t.Parallel()
+	r := &fakeArr{titles: []obj{movie(1, obj{"hasFile": true})}, stale: "Two", looking: new(atomic.Bool)}
+	r.looking.Store(true)
+	h := newHarness(t, r, nil, nil, nil)
+	began := time.Now()
+	for range 2 {
+		if p := h.PausedStill(t.Context(), kindFilm, []string{"Two"}); p.Back {
+			t.Errorf("says %+v before the app has looked", p)
+		}
+	}
+	if took := time.Since(began); took > pageWait+3*time.Second {
+		t.Errorf("took %s", took)
+	}
+	r.looking.Store(false)
+	for range 100 {
+		if h.PausedStill(t.Context(), kindFilm, []string{"Two"}).Back {
+			equal(t, "checks", r.writes, []string{"POST command"})
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Error("goes on saying that it's paused")
+}
+
+func TestReadsAgainOnceAPauseIsOver(t *testing.T) {
+	t.Parallel()
+	until := testNow.Add(10 * time.Second)
+	r := &fakeArr{titles: []obj{movie(1, obj{"hasFile": true})}}
+	h := newHarness(t, r, nil, nil, prowlarrPausing(t, &until))
+	h.clock = testNow
+	if p := h.PausedStill(t.Context(), kindFilm, []string{"Two"}); p.Back {
+		t.Errorf("says %+v", p)
+	}
+	h.clock = h.clock.Add(11 * time.Second) // less than what was read holds for
+	if p := h.PausedStill(t.Context(), kindFilm, []string{"Two"}); !p.Back {
+		t.Errorf("says %+v once it's over", p)
 	}
 }
 
