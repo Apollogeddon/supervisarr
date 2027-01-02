@@ -65,6 +65,7 @@ type Part struct {
 	Grabbed time.Time
 	Tried   time.Time // when a grab last went wrong
 	Tries   int
+	Waits   bool      // for its indexer, as the app has forgotten the release
 	Hash    string    // of the download, once it's sure that there is one
 	Path    string    // where the app sees it
 	Missing time.Time // since when it isn't there any more

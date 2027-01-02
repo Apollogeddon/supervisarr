@@ -3,11 +3,13 @@ package arr
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Message is something that an app says is wrong with it.
@@ -100,9 +102,38 @@ func (m Message) SwitchedOff(indexers []Indexer) (names []string, ok bool) {
 // AboutIndexers reports whether it's about indexers that the app has switched off.
 func (m Message) AboutIndexers() bool { return slices.Contains(indexerChecks, m.Source) }
 
-// Recheck has the app look for problems again, without waiting for it. Otherwise it may not do so for hours.
+// recheckTimeout is how long an app gets to look for problems, which has it ask its own website too.
+const recheckTimeout = 10 * time.Second
+
+// errNotChecked means that an app couldn't look for problems, so its messages are as old as they were.
+var errNotChecked = errors.New("its health check didn't finish")
+
+// Recheck has the app look for problems again and waits for that. Otherwise it may not do so for hours.
 func (c *Client) Recheck(ctx context.Context) error {
-	return c.do(ctx, callTimeout, http.MethodPost, "command", nil, map[string]any{"name": "CheckHealth"}, nil)
+	ctx, cancel := context.WithTimeout(ctx, recheckTimeout)
+	defer cancel()
+	var started struct {
+		ID int `json:"id"`
+	}
+	if err := c.do(ctx, callTimeout, http.MethodPost, "command", nil, map[string]any{"name": "CheckHealth"}, &started); err != nil {
+		return err
+	}
+	for {
+		status, err := c.stateOf(ctx, started.ID)
+		switch {
+		case err != nil:
+			return err
+		case slices.Contains([]string{"failed", "aborted", "cancelled", "orphaned"}, status):
+			return errNotChecked
+		case status != "queued" && status != "started":
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return errNotChecked
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
 }
 
 // Off returns the names of the indexers that supervisarr would search, but that the app has switched off.

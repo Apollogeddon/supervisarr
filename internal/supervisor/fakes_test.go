@@ -37,6 +37,9 @@ type fakeArr struct {
 	refuse   map[string]bool  // release GUIDs that fail to grab
 	free     int64
 	off      string   // an indexer that is switched off
+	stale    string   // one that it says is, until it looks again
+	unable   bool     // to look again
+	indexers []obj    // in place of One and Two
 	roots    []string // root folders, or only /tv
 	noTag    bool
 	copies   bool     // hard links are off
@@ -114,16 +117,17 @@ func (f *fakeArr) serve(t *testing.T) string {
 		})
 	}
 	reply("indexer", func(*http.Request) any {
-		return []obj{
-			{"name": "One", "enableInteractiveSearch": true, "supportsSearch": true},
-			{"name": "Two", "enableInteractiveSearch": true, "supportsSearch": true},
+		if f.indexers != nil {
+			return f.indexers
 		}
+		return []obj{searchable("One"), searchable("Two")}
 	})
 	reply("health", func(*http.Request) any {
-		if f.off == "" {
+		off := cmp.Or(f.off, f.stale)
+		if off == "" {
 			return []obj{}
 		}
-		return []obj{{"source": "IndexerStatusCheck", "type": "warning", "message": "Indexers unavailable due to failures: " + f.off}}
+		return []obj{{"source": "IndexerStatusCheck", "type": "warning", "message": "Indexers unavailable due to failures: " + off}}
 	})
 	titles := func(*http.Request) any { return f.titles }
 	reply("movie", titles)
@@ -179,6 +183,9 @@ func (f *fakeArr) serve(t *testing.T) string {
 		return append([]obj{}, f.commands...)
 	})
 	reply("command/{id}", func(*http.Request) any { return obj{"status": map[bool]string{true: "started"}[f.busy]} })
+	reply("command/8", func(*http.Request) any {
+		return obj{"status": map[bool]string{true: "failed", false: "completed"}[f.unable]}
+	})
 	mux.HandleFunc("POST /api/v3/manualimport", func(w http.ResponseWriter, _ *http.Request) {
 		if f.unread {
 			http.Error(w, "no such file", http.StatusInternalServerError)
@@ -341,6 +348,13 @@ func (f *fakeArr) serve(t *testing.T) string {
 				file, _ := one.(obj)
 				f.onImport(file)
 			}
+		}
+		if body["name"] == "CheckHealth" {
+			if !f.unable {
+				f.stale = ""
+			}
+			_, _ = w.Write([]byte(`{"id": 8}`))
+			return
 		}
 		_, _ = w.Write([]byte(`{"id": 7}`))
 	})
@@ -523,4 +537,8 @@ func with(o, extra obj) obj {
 		o[k] = v
 	}
 	return o
+}
+
+func searchable(name string) obj {
+	return obj{"name": name, "enableInteractiveSearch": true, "supportsSearch": true}
 }

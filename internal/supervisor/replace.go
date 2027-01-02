@@ -469,7 +469,7 @@ func (m *mover) get(ctx context.Context, p *store.Part) error {
 	}
 	// The apps pick the download client by the tags that a title had when they searched, which was before it became a
 	// stream, and they only remember what they found for half an hour.
-	again := m.swap.Left
+	again := m.swap.Left || p.Waits
 	var err error
 	if !again {
 		err = m.send(ctx, p)
@@ -478,7 +478,9 @@ func (m *mover) get(ctx context.Context, p *store.Part) error {
 	}
 	searched := true
 	if again {
-		if err = m.findAgain(ctx, p); err != nil {
+		err = m.findAgain(ctx, p)
+		p.Waits = errors.Is(err, errPaused)
+		if err != nil {
 			searched = false
 		} else if p.Why == "" {
 			err = m.send(ctx, p)

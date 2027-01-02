@@ -15,17 +15,22 @@ import (
 	"github.com/Apollogeddon/supervisarr/internal/config"
 )
 
-// forgets has the app know nothing of a release until it's searched for again.
-func forgets(t *testing.T, l *living) {
+// forgets has the app know nothing of a release until it's searched for again, and counts how often it's asked for one.
+func forgets(t *testing.T, l *living) (grabs *int) {
 	t.Helper()
 	w := &wrong{how: unheard, at: 1, only: "POST /api/v3/release"}
 	l.through(t, w)
+	grabs = new(int)
 	w.see = func(r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v3/release" {
+			*grabs++
+		}
 		if w.count = 0; r.Method == http.MethodGet && r.URL.Path == "/api/v3/release" {
 			w.at = -1
 		}
 	}
 	w.on = true
+	return grabs
 }
 
 // An indexer that an app has switched off for a while is left out of a search, which says nothing of it.
@@ -104,32 +109,92 @@ func TestLeavesASearchUntilItsIndexerIsBack(t *testing.T) {
 	}
 }
 
-// An app goes on saying that an indexer is paused until it looks at itself again.
-func TestHasAnAppLookAgainWhilstItSaysAnIndexerIsPaused(t *testing.T) {
+// checks counts how often an app was to look at itself.
+func (f *fakeArr) checks() int {
+	return len(slices.DeleteFunc(slices.Clone(f.bodies), func(b obj) bool { return b["name"] != "CheckHealth" }))
+}
+
+// An app goes on saying that an indexer is paused until it looks at itself again, which has it ask its own website.
+func TestHasAnAppLookAgainNowAndThen(t *testing.T) {
 	t.Parallel()
 	r := &fakeArr{titles: []obj{movie(1, obj{"hasFile": true})}}
-	h := newHarness(t, r, nil, []string{"m1"}, nil)
-	asked := func() int {
-		n := 0
-		for _, b := range r.bodies {
-			if b["name"] == "CheckHealth" {
-				n++
-			}
+	h := newHarness(t, r, nil, nil, nil)
+	for i, c := range []struct {
+		after      time.Duration
+		off, stale string
+		unable     bool
+		checks     int
+		says       []string
+	}{
+		{0, "", "", false, 0, nil},
+		{time.Minute, "", "Two", false, 1, nil},
+		{time.Minute, "", "", false, 1, nil},
+		{time.Minute, "Two", "", false, 2, []string{"Two"}},
+		{time.Minute, "Two", "", false, 2, []string{"Two"}},
+		{confirmEvery, "Two", "", false, 3, []string{"Two"}},
+		{confirmEvery, "", "Two", true, 4, []string{"Two"}}, // and there is no Prowlarr to say otherwise
+	} {
+		h.clock, r.off, r.stale, r.unable = h.clock.Add(c.after), c.off, c.stale, c.unable
+		got, err := h.readPaused(t.Context(), kindFilm)
+		if err != nil || !slices.Equal(got, c.says) || r.checks() != c.checks {
+			t.Errorf("%d: says %v, want %v, and looked %d times, want %d, %v", i, got, c.says, r.checks(), c.checks, err)
 		}
-		return n
-	}
-	h.pass(t)
-	if asked() != 0 {
-		t.Error("asked it with nothing wrong")
-	}
-	r.off = "Two"
-	h.pass(t)
-	if asked() != 1 {
-		t.Errorf("asked it %d times", asked())
 	}
 	dry := &fakeArr{titles: []obj{movie(1, nil)}, off: "Two"}
 	newHarness(t, dry, nil, []string{"m1"}, func(c *config.Config) { c.DryRun = true }).pass(t)
 	equal(t, "writes of a dry run", dry.writes, nil)
+}
+
+// prowlarrPausing is a Prowlarr that has paused Two until some time, or nothing.
+func prowlarrPausing(t *testing.T, until *time.Time) func(*config.Config) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		out := []obj{{"id": 4, "name": "Two"}}
+		if strings.HasSuffix(r.URL.Path, "/indexerstatus") {
+			if out = []obj{}; !until.IsZero() {
+				out = []obj{{"indexerId": 4, "disabledTill": until}}
+			}
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	t.Cleanup(srv.Close)
+	return func(c *config.Config) { c.Prowlarr.URL, c.Prowlarr.APIKey = srv.URL, "key" }
+}
+
+func TestBelievesProwlarrOverAnAppThatCannotLookAgain(t *testing.T) {
+	t.Parallel()
+	const two = "Two (Prowlarr)"
+	until := testNow.Add(5 * time.Minute)
+	r := &fakeArr{titles: []obj{movie(1, obj{"hasFile": true})}, indexers: []obj{searchable(two), searchable("Own")}, stale: two, unable: true}
+	h := newHarness(t, r, nil, nil, prowlarrPausing(t, &until))
+	paused := func(want ...string) {
+		t.Helper()
+		if got, err := h.readPaused(t.Context(), kindFilm); err != nil || !slices.Equal(got, want) {
+			t.Errorf("says %v, want %v, %v", got, want, err)
+		}
+	}
+	paused(two)
+	if r.checks() != 0 {
+		t.Error("had it look again whilst Prowlarr says the same")
+	}
+	until = time.Time{}
+	h.clock = h.clock.Add(6 * time.Minute)
+	paused()
+	h.clock = h.clock.Add(time.Minute)
+	paused()
+	if r.checks() != 1 {
+		t.Errorf("had it look again %d times", r.checks())
+	}
+	if p := h.PausedStill(t.Context(), kindFilm, []string{two}); !p.Back {
+		t.Errorf("the dialog says %+v", p)
+	}
+	r.stale = "Own" // which Prowlarr knows nothing of
+	h.clock = h.clock.Add(time.Minute)
+	paused("Own")
+	// It looked, and it still is: the app has failures of its own.
+	r.stale, r.off, r.unable = "", two, false
+	h.clock = h.clock.Add(confirmEvery)
+	paused(two)
 }
 
 // Prowlarr says which it has paused before the app knows.
@@ -271,6 +336,32 @@ func TestLooksForAnotherDownloadAsSoonAsTheIndexerIsBack(t *testing.T) {
 	}
 }
 
+// The pause is over, but the app goes on saying otherwise and can't look again.
+func TestASwapGoesOnPastAnOldMessage(t *testing.T) {
+	t.Parallel()
+	const two = "Two (Prowlarr)"
+	l := newLiving(t, true, true, map[int]string{0: "old"})
+	until := l.clock.Add(5 * time.Minute)
+	prowlarrPausing(t, &until)(&l.cfg) // which forgets makes a supervisor by
+	l.indexers, l.stale, l.unable = []obj{searchable(two)}, two, true
+	l.names["new"] = obj{"title": "new", "movie": obj{"id": 1}}
+	l.sends("new", 1, []int{0}, "new/new.mkv")
+	part := partOf("new", 0)
+	part.Release.Indexer = two
+	l.swapTo(t, part)
+	forgets(t, l)
+	l.goOn(4 * time.Minute)
+	if len(l.searches) > 0 {
+		t.Fatalf("searched %v whilst it's paused", l.searches)
+	}
+	until = time.Time{}
+	l.single = map[string][]obj{"movie": {with(release("new", 9), obj{"infoHash": "new"})}}
+	l.goOn(10 * time.Minute)
+	if got := l.from(t, 0); got != "new" {
+		t.Errorf("it's from %q; told %q", got, l.told(t))
+	}
+}
+
 // Asking the others over and over doesn't bring the release back.
 func TestDoesNotSearchForAReleaseWhilstItsIndexerIsPaused(t *testing.T) {
 	t.Parallel()
@@ -279,8 +370,11 @@ func TestDoesNotSearchForAReleaseWhilstItsIndexerIsPaused(t *testing.T) {
 	part := partOf("new", 0)
 	part.Release.Indexer = "Two"
 	l.swapTo(t, part)
-	forgets(t, l)
+	grabs := forgets(t, l)
 	l.goOn(2 * time.Hour)
+	if *grabs != 1 {
+		t.Errorf("asked %d times for a release that the app has forgotten", *grabs)
+	}
 	if len(l.searches) > 0 || strings.Contains(strings.Join(l.told(t), "\n"), "not swap") {
 		t.Errorf("searched %v, told %q", l.searches, l.told(t))
 	}

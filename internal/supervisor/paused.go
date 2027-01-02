@@ -14,6 +14,8 @@ const (
 	pausedFor = time.Minute
 	// warnAgain is the least time between two warnings about the same thing, as some is tried every few seconds.
 	warnAgain = 10 * time.Minute
+	// confirmEvery is how often an app is to look again at an indexer that it says is paused. That has it ask its own website.
+	confirmEvery = 15 * time.Minute
 )
 
 // pausedSet is the indexers that an app was going without at some time.
@@ -30,37 +32,88 @@ type partly struct {
 	without []string
 }
 
+// confirmed is when an app last looked again at what it says of these indexers, and whether it couldn't.
+type confirmed struct {
+	at     time.Time
+	names  []string
+	failed bool
+}
+
 // readPaused returns the indexers that a search for a kind of title goes without, which the app's answer doesn't say.
 func (s *Supervisor) readPaused(ctx context.Context, kind string) ([]string, error) {
 	app := s.apps()[kind]
 	if app == nil {
 		return nil, nil
 	}
-	off, err := app.Off(ctx)
-	var until map[string]time.Time
-	if err == nil && s.prowlarr != nil {
-		off, until, err = s.addPaused(ctx, app, off)
+	off, until, answered, err := s.readOff(ctx, app)
+	if err == nil {
+		// Prowlarr knows nothing of these, and the app may go on saying it for hours after it's over.
+		old := slices.DeleteFunc(slices.Clone(off), func(name string) bool { _, ok := until[name]; return ok })
+		looked, failed := s.confirm(ctx, kind, app, old)
+		if looked {
+			off, until, answered, err = s.readOff(ctx, app)
+		}
+		if failed && answered {
+			off = slices.DeleteFunc(off, func(name string) bool {
+				return slices.Contains(old, name) && strings.HasSuffix(name, arr.FromProwlarr)
+			})
+		}
 	}
-	slices.Sort(off)
 	s.pausedLock.Lock()
 	defer s.pausedLock.Unlock()
 	s.paused[kind] = pausedSet{s.now(), off, until, err}
 	return off, err
 }
 
+// confirm has an app look again at the indexers that it says are paused, now and then. failed means that it couldn't, so
+// that what it says may be out of date.
+func (s *Supervisor) confirm(ctx context.Context, kind string, app *arr.Client, names []string) (looked, failed bool) {
+	if s.dry(ctx) {
+		return false, false
+	}
+	s.pausedLock.Lock()
+	last := s.confirmed[kind]
+	again := len(names) > 0 && (!slices.Equal(last.names, names) || s.now().Sub(last.at) >= confirmEvery)
+	if again || len(names) == 0 {
+		s.confirmed[kind] = confirmed{at: s.now(), names: names}
+	}
+	s.pausedLock.Unlock()
+	if !again {
+		return false, last.failed && len(names) > 0
+	}
+	if err := app.Recheck(serverWide(ctx)); err != nil {
+		s.log.Debug("could not have an app check itself", "err", err)
+		s.pausedLock.Lock()
+		defer s.pausedLock.Unlock()
+		s.confirmed[kind] = confirmed{s.now(), names, true}
+		return false, true
+	}
+	return true, false
+}
+
+// readOff returns what the app and Prowlarr say is paused, and whether Prowlarr answered.
+func (s *Supervisor) readOff(ctx context.Context, app *arr.Client) (off []string, until map[string]time.Time, answered bool, err error) {
+	off, err = app.Off(ctx)
+	if err == nil && s.prowlarr != nil {
+		off, until, answered, err = s.addPaused(ctx, app, off)
+	}
+	slices.Sort(off)
+	return off, until, answered, err
+}
+
 // addPaused adds those that Prowlarr answers nothing for, which an app finds out by asking and only says later.
-func (s *Supervisor) addPaused(ctx context.Context, app *arr.Client, off []string) (all []string, until map[string]time.Time, err error) {
+func (s *Supervisor) addPaused(ctx context.Context, app *arr.Client, off []string) (all []string, until map[string]time.Time, answered bool, err error) {
 	paused, err := s.prowlarr.Paused(ctx)
 	if err != nil {
 		s.log.Debug("could not ask Prowlarr what it has paused", "err", err)
-		return off, nil, nil // the app's own word is still worth having
+		return off, nil, false, nil // the app's own word is still worth having
 	}
 	if len(paused) == 0 {
-		return off, nil, nil
+		return off, nil, true, nil
 	}
 	indexers, err := app.Indexers(ctx)
 	if err != nil {
-		return off, nil, err
+		return off, nil, true, err
 	}
 	until = map[string]time.Time{}
 	for _, i := range indexers {
@@ -72,11 +125,11 @@ func (s *Supervisor) addPaused(ctx context.Context, app *arr.Client, off []strin
 			off = append(off, i.Name)
 		}
 	}
-	return off, until, nil
+	return off, until, true, nil
 }
 
 // ownName is what an indexer is called in Prowlarr, which adds its own name to those that it puts in an app.
-func ownName(name string) string { return strings.TrimSuffix(name, " (Prowlarr)") }
+func ownName(name string) string { return strings.TrimSuffix(name, arr.FromProwlarr) }
 
 // Paused is the indexers that a search went without.
 type Paused struct {
@@ -147,23 +200,6 @@ func (s *Supervisor) waitsFor(key string) (p partly, ok bool) {
 	defer s.pausedLock.Unlock()
 	p, ok = s.partly[key]
 	return p, ok
-}
-
-// recheck has the apps look at themselves again while one says that an indexer is paused, as it may go on saying so for
-// hours after that is over.
-func (s *Supervisor) recheck(ctx context.Context) {
-	if s.dry(ctx) {
-		return
-	}
-	for _, app := range s.apps() {
-		messages, err := app.Messages(ctx)
-		if err == nil && slices.ContainsFunc(messages, arr.Message.AboutIndexers) {
-			err = app.Recheck(ctx)
-		}
-		if err != nil {
-			s.log.Debug("could not have an app check itself", "err", err)
-		}
-	}
 }
 
 // warnEvery is a warning about something that is tried again and again. what tells it from others with the same message.

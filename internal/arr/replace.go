@@ -174,15 +174,21 @@ func (c *Client) ImportAll(ctx context.Context, all []Take) (int, error) {
 
 // Busy reports whether a command is still to finish. The app forgets old ones, which have.
 func (c *Client) Busy(ctx context.Context, command int) (bool, error) {
+	status, err := c.stateOf(ctx, command)
+	return status == "queued" || status == "started", err
+}
+
+// stateOf returns how far a command is, or "" for one that the app has forgotten.
+func (c *Client) stateOf(ctx context.Context, command int) (string, error) {
 	var got struct {
 		Status string `json:"status"`
 	}
 	err := c.get(ctx, "command/"+strconv.Itoa(command), nil, &got)
 	var status *StatusError
 	if errors.As(err, &status) && status.Code == http.StatusNotFound {
-		return false, nil
+		return "", nil
 	}
-	return got.Status == "queued" || got.Status == "started", err
+	return got.Status, err
 }
 
 // Scanning reports whether the app has yet to look, or is looking, for the files of a title on disk. It does for one that
