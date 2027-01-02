@@ -426,19 +426,26 @@ func (s *Supervisor) KeepLooking(ctx context.Context, kind string, id int, pick 
 	if err != nil {
 		return err
 	}
-	return s.keepLooking(ctx, store.Replacing{
+	return s.keepLooking(ctx, p, store.Replacing{
 		Kind: kind, ID: id, Title: p.Title, Known: appID(kind, p.Details), Never: pick.Never, Scope: string(pick.Scope), Around: p.around.ID,
 	})
 }
 
-func (s *Supervisor) keepLooking(ctx context.Context, r store.Replacing) error {
+func (s *Supervisor) keepLooking(ctx context.Context, p picker, r store.Replacing) error {
 	if s.dry(ctx) {
 		return s.act(ctx, "look for swap", r.Kind, r.Title, "you asked to", nil)
 	}
 	// It was just searched for.
-	if err := s.store.SetSearched(ctx, s.key(ctx, "swap/"+r.Kind, r.ID), s.now()); err != nil {
+	key := s.key(ctx, "swap/"+r.Kind, r.ID)
+	if err := s.store.SetSearched(ctx, key, s.now()); err != nil {
 		return err
 	}
+	_, left, without, _ := s.hauled(p.kind, p.id, p.pieces())
+	if left > 0 {
+		// What that search went without is no longer known, or it's still under way.
+		without, _ = s.lately(ctx, p.kind)
+	}
+	s.noteWithout(key, r.Kind, without)
 	r.Looking = true
 	return s.begin(ctx, r)
 }

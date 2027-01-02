@@ -823,7 +823,11 @@ func (s *Supervisor) KeepFixing(ctx context.Context, kind, hash string, pick Pic
 		}
 		return s.KeepLooking(ctx, kind, of.id, pick)
 	}
-	return s.keepLooking(ctx, store.Replacing{Kind: kind, ID: of.id, Title: of.Title, Known: appID(kind, of.Details), Never: pick.Never, Fix: q.Hash})
+	p, err := s.fixPicker(ctx, kind, q, of)
+	if err != nil {
+		return err
+	}
+	return s.keepLooking(ctx, p, store.Replacing{Kind: kind, ID: of.id, Title: of.Title, Known: appID(kind, of.Details), Never: pick.Never, Fix: q.Hash})
 }
 
 // lookForFix is lookForSwap in place of a download that its app looks after.

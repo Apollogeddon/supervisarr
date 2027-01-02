@@ -226,6 +226,51 @@ func TestLooksForASwapAgainOnceAnIndexerIsBack(t *testing.T) {
 	}
 }
 
+// The search in the dialog is the one that went without, so the first after it is for that indexer too.
+func TestLooksForASwapAsSoonAsTheIndexerOfTheDialogIsBack(t *testing.T) {
+	t.Parallel()
+	for name, open := range map[string]bool{"after the dialog": true, "after a restart": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l := newLiving(t, true, true, map[int]string{0: "old"})
+			l.off = "Two"
+			if open {
+				offered(t, l.Supervisor, kindFilm, "", 0)
+			}
+			if err := l.KeepLooking(serverWide(t.Context()), kindFilm, 1, Picked{}); err != nil {
+				t.Fatal(err)
+			}
+			before := len(l.searches)
+			for _, c := range []struct {
+				after time.Duration
+				off   string
+				want  int
+			}{{retryFailed, "Two", 0}, {time.Minute, "", 1}, {time.Hour, "", 1}} {
+				l.clock, l.off = l.clock.Add(c.after), c.off
+				if err := l.lookForSwaps(t.Context()); err != nil || len(l.searches)-before != c.want {
+					t.Fatalf("%s later, without %q: %d searches, want %d, %v", c.after, c.off, len(l.searches)-before, c.want, err)
+				}
+			}
+		})
+	}
+}
+
+func TestLooksForAnotherDownloadAsSoonAsTheIndexerIsBack(t *testing.T) {
+	t.Parallel()
+	h, f := aStuckShow(t)
+	f.off = "Two"
+	f.season = []obj{with(pack("A.Pack", 90, 21, 22), obj{"infoHash": "ab"})}
+	if err := h.KeepFixing(t.Context(), kindShow, "AB", Picked{}); err != nil {
+		t.Fatal(err)
+	}
+	f.off = ""
+	f.season = append(f.season, with(pack("better", 50, 21, 22), obj{"infoHash": "cd"}))
+	h.clock = h.clock.Add(retryFailed)
+	if h.pass(t); !slices.Equal(f.grabs, []string{"better"}) {
+		t.Errorf("grabbed %v", f.grabs)
+	}
+}
+
 // Asking the others over and over doesn't bring the release back.
 func TestDoesNotSearchForAReleaseWhilstItsIndexerIsPaused(t *testing.T) {
 	t.Parallel()
