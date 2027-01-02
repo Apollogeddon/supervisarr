@@ -244,6 +244,8 @@ func TestShowsASwap(t *testing.T) {
 	wants(t, "failed film", film(supervisor.SwapState{Over: true, Rows: []supervisor.SwapRow{failed}}),
 		"The swap didn&#39;t work, as it had the wrong files. You still have yours.", "Hide it", `data-opens="swap"`)
 	wants(t, "looking", film(supervisor.SwapState{Looking: true, Next: time.Now().Add(5 * time.Hour)}), "Looking for another copy, again in 5 hours", "Stop looking for ")
+	wants(t, "waiting for an indexer", film(supervisor.SwapState{Looking: true, Next: time.Now().Add(5 * time.Hour), Paused: []string{"Example One & Co"}}), "Looking again once Example One &amp; Co is back", "Stop looking for ")
+	wants(t, "waiting for two", film(supervisor.SwapState{Looking: true, Next: time.Now().Add(5 * time.Hour), Paused: []string{"A", "B"}}), "Looking again once 2 indexers are back")
 	wants(t, "stopping", film(supervisor.SwapState{Stopping: true, Rows: []supervisor.SwapRow{row(0, 0, "", false, 0)}}), "Stopping the swap")
 
 	f.details = supervisor.Details{TitleStatus: supervisor.TitleStatus{Kind: "series", ID: 4, Title: "S", State: supervisor.Ready, CanStart: true}}

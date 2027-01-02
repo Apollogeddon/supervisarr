@@ -545,6 +545,7 @@ type SwapState struct {
 	Fresh    bool // there was no copy before
 	Looking  bool // nothing was found to swap to yet
 	Next     time.Time
+	Paused   []string    // the indexers that it looks again for before then, once they are back
 	Over     bool        // nothing more happens, and something went wrong
 	Stopping bool        // the user called it off
 	Release  arr.Release // of the first part
@@ -573,8 +574,18 @@ func (s *Supervisor) swapState(ctx context.Context, kind string, id int) (*SwapS
 	}
 	out := &SwapState{Fresh: r.Fresh, Looking: r.Looking, Over: r.Settled(), Stopping: r.Stopped}
 	if r.Looking {
-		out.Next, err = s.next(ctx, s.key(ctx, "swap/"+kind, id), nil)
-		return out, err
+		key := s.key(ctx, "swap/"+kind, id)
+		if out.Next, err = s.next(ctx, key, nil); err != nil {
+			return out, err
+		}
+		if p, ok := s.waitsFor(key); ok {
+			if still := s.PausedStill(ctx, p.kind, p.without); !still.Back && still.Until.Before(out.Next) {
+				out.Paused = still.Names
+			} else if soon := out.Next.Add(retryFailed - s.wait(nil)); still.Back && soon.Before(out.Next) {
+				out.Next = soon
+			}
+		}
+		return out, nil
 	}
 	for i, p := range r.Parts {
 		if i == 0 {

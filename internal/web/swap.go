@@ -166,16 +166,25 @@ type pausedNotice struct {
 
 func (h *handler) newPaused(kind string, p supervisor.Paused) *pausedNotice {
 	out := pausedNotice{Back: p.Back, From: "/paused/" + url.PathEscape(kind) + "?" + url.Values{"without": p.Without}.Encode()}
-	name, is, it, its := plural(len(p.Names), "indexer"), "are", "They", "their"
+	it, its := "They", "their"
 	if len(p.Names) == 1 {
-		name, is, it, its = h.source.Redact(p.Names[0]), "is", "It", "its"
+		it, its = "It", "its"
 	}
+	name, is := countIndexers(p.Names)
 	if p.Back {
 		out.Name, out.Says = name+" "+is+" back", "Refresh to see "+its+" copies."
 		return &out
 	}
 	out.Name, out.Says = name+" "+is+" paused", it+" may have better copies. Try again "+h.after(p.Until)+"."
 	return &out
+}
+
+// countIndexers names one indexer, or counts several, with the verb that goes with that.
+func countIndexers(names []string) (name, is string) {
+	if len(names) == 1 {
+		return names[0], "is"
+	}
+	return plural(len(names), "indexer"), "are"
 }
 
 // after says when to try something again, to the next whole minute.
@@ -641,7 +650,10 @@ func newSwapping(d supervisor.Details, now time.Time) *swapping {
 	switch {
 	case s.Looking:
 		out.Text = "Looking for another copy"
-		if wait := s.Next.Sub(now); wait > 0 {
+		if len(s.Paused) > 0 {
+			name, is := countIndexers(s.Paused)
+			out.Text = "Looking again once " + name + " " + is + " back"
+		} else if wait := s.Next.Sub(now); wait > 0 {
 			out.Text += ", again in " + span(wait)
 		}
 		out.Tone, out.Button, out.Asks = "tone-wait", "Stop it", "stop-looking"

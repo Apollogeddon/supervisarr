@@ -362,6 +362,34 @@ func TestASwapGoesOnPastAnOldMessage(t *testing.T) {
 	}
 }
 
+func TestSaysWhatALookForASwapWaitsFor(t *testing.T) {
+	t.Parallel()
+	until := testNow.Add(time.Hour)
+	l := newLiving(t, true, true, map[int]string{0: "old"})
+	l.clock, l.indexers = testNow, []obj{searchable("Two (Prowlarr)")}
+	prowlarrPausing(t, &until)(&l.cfg)
+	l.restarts()
+	if err := l.KeepLooking(serverWide(t.Context()), kindFilm, 1, Picked{}); err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range []struct {
+		after  time.Duration
+		until  time.Time
+		next   time.Duration // after the search
+		paused []string
+	}{
+		{0, until, retryAfter, []string{"Two"}},
+		{2 * time.Minute, testNow.Add(retryAfter + time.Hour), retryAfter, nil}, // it looks without it before then
+		{2 * time.Minute, time.Time{}, retryFailed, nil},
+	} {
+		l.clock, until = l.clock.Add(c.after), c.until
+		got, err := l.swapState(serverWide(t.Context()), kindFilm, 1)
+		if err != nil || got == nil || !got.Next.Equal(testNow.Add(c.next)) || !slices.Equal(got.Paused, c.paused) {
+			t.Errorf("%d: %+v, %v", i, got, err)
+		}
+	}
+}
+
 // Asking the others over and over doesn't bring the release back.
 func TestDoesNotSearchForAReleaseWhilstItsIndexerIsPaused(t *testing.T) {
 	t.Parallel()
